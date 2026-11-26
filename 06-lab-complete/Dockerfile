@@ -1,18 +1,33 @@
-# ============================================================
-# TODO (tiêu chí 1): viết lại thành Dockerfile production
-#   • Multi-stage build: stage builder cài dependencies, stage runtime chỉ copy kết quả
-#   • Base image slim (vd python:3.11-slim) và chạy bằng user non-root
-#   • Có HEALTHCHECK gọi GET /health
-#   • Image cuối < 500 MB
-#   • CMD lắng nghe theo biến PORT (mặc định 8000) và uvicorn phải là PID 1
-#     (exec form, hoặc `sh -c "exec uvicorn ..."`) để nhận SIGTERM khi `docker stop`
-#
-# Bản dưới đây build và chạy được nhưng CHƯA đạt yêu cầu nào ở trên.
-# ============================================================
-FROM python:3.11
+FROM python:3.12-slim AS builder
 
+ENV VIRTUAL_ENV=/opt/venv
+RUN python -m venv "$VIRTUAL_ENV"
+ENV PATH="$VIRTUAL_ENV/bin:$PATH"
+
+WORKDIR /build
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+
+FROM python:3.12-slim AS runtime
+
+ENV VIRTUAL_ENV=/opt/venv \
+    PATH="/opt/venv/bin:$PATH" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN groupadd --system appuser && useradd --system --gid appuser --create-home appuser
 WORKDIR /app
-COPY . .
-RUN pip install -r requirements.txt
 
-CMD uvicorn app.main:app --host 0.0.0.0 --port 8000
+COPY --from=builder /opt/venv /opt/venv
+COPY app/ ./app/
+COPY utils/ ./utils/
+RUN chown -R appuser:appuser /app
+
+USER appuser
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health' % os.getenv('PORT', '8000'), timeout=2)"
+
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 2"]
